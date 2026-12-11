@@ -19,7 +19,7 @@ const bannedWords = [
     'nigglet',
     'cibai',
     'fvck',
-    'fck'
+    'fck',
     'bich'
 ];
 
