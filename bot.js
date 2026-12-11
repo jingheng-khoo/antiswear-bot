@@ -13,7 +13,7 @@ const client = new Client({
 const bannedWords = [
     // put your words here, e.g. 'word1'
     'fuck',
-    'shit,
+    'shit',
     'bitch',
     'nigger',
     'nigglet',
