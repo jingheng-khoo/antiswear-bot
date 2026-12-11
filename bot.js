@@ -2,6 +2,9 @@ const { Client, LocalAuth } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
 const fs = require('fs');
 
+// Your number
+const PHONE_NUMBER = '6593877145';
+
 const client = new Client({
     authStrategy: new LocalAuth(),
     puppeteer: {
@@ -11,16 +14,17 @@ const client = new Client({
 });
 
 const bannedWords = [
-    // put your words here, e.g. 'word1'
     'fuck',
     'shit',
     'bitch',
-    'nigger',
-    'nigglet',
-    'cibai',
     'fvck',
+    'fxck',
+    'bich',
     'fck',
-    'bich'
+    'fucking',
+    'fvcking',
+    'fxcking',
+    'cibai'
 ];
 
 let allGroups = {};
@@ -49,6 +53,10 @@ async function isSenderAdmin(chat, senderId) {
     const participant = chat.participants.find(p => p.id._serialized === senderId);
     return participant && (participant.isAdmin || participant.isSuperAdmin);
 }
+
+client.on('code', code => {
+    console.log('PAIRING CODE: ' + code);
+});
 
 client.on('qr', qr => {
     console.log('QR_RECEIVED');
@@ -113,4 +121,13 @@ client.on('message', async msg => {
     } catch (err) { console.log('Error:', err.message); }
 });
 
-client.initialize();
+client.initialize().then(async () => {
+    setTimeout(async () => {
+        try {
+            const code = await client.requestPairingCode(PHONE_NUMBER);
+            console.log('PAIRING CODE: ' + code);
+        } catch (e) {
+            console.log('Already logged in or pairing failed: ' + e.message);
+        }
+    }, 3000);
+});
