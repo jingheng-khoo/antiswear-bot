@@ -1,36 +1,10 @@
 
-const { Client, LocalAuth } = require('whatsapp-web.js');
-const qrcode = require('qrcode-terminal');
+
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
+const pino = require('pino');
 const fs = require('fs');
 
-// Your number
 const PHONE_NUMBER = '6593877145';
-
-const client = new Client({
-    authStrategy: new LocalAuth(),
-    webVersionCache: {
-        type: 'remote',
-        remotePath: 'https://raw.githubusercontent.com/wppconnect-team/wa-version/main/html/2.2412.54.html',
-    },
-    puppeteer: {
-        headless: true,
-        args: [
-            '--no-sandbox',
-            '--disable-setuid-sandbox',
-            '--disable-dev-shm-usage',
-            '--disable-gpu',
-            '--single-process',
-            '--no-zygote',
-            '--disable-extensions',
-            '--disable-background-networking',
-            '--disable-sync',
-            '--disable-translate',
-            '--disable-default-apps',
-            '--mute-audio',
-            '--no-first-run'
-        ]
-    }
-});
 
 const bannedWords = [
     'fuck',
@@ -68,85 +42,144 @@ function checkDailyReset() {
     }
 }
 
-async function isSenderAdmin(chat, senderId) {
-    const participant = chat.participants.find(p => p.id._serialized === senderId);
-    return participant && (participant.isAdmin || participant.isSuperAdmin);
+// Store names so leaderboard shows names not numbers
+let names = {};
+if (fs.existsSync('names.json')) {
+    try { names = JSON.parse(fs.readFileSync('names.json')); } catch(e) {}
+}
+function saveNames() {
+    fs.writeFileSync('names.json', JSON.stringify(names));
 }
 
-client.on('code', code => {
-    console.log('PAIRING CODE: ' + code);
-});
+async function startBot() {
+    const { state, saveCreds } = await useMultiFileAuthState('auth');
+    const { version } = await fetchLatestBaileysVersion();
 
-client.on('qr', qr => {
-    console.log('QR_RECEIVED');
-    qrcode.generate(qr, { small: true });
-});
+    const sock = makeWASocket({
+        version,
+        logger: pino({ level: 'silent' }),
+        printQRInTerminal: false,
+        auth: state,
+        browser: ['Chrome', 'Mac', '1.0'],
+    });
 
-client.on('ready', () => {
-    console.log('Swear tracker bot is ready!');
-    setInterval(checkDailyReset, 60 * 1000);
-});
+    sock.ev.on('creds.update', saveCreds);
 
-client.on('message', async msg => {
-    try {
-        const chat = await msg.getChat();
-        if (!chat.isGroup) return;
-        if (msg.fromMe) return;
-        checkDailyReset();
-        const groupId = chat.id._serialized;
-        if (!allGroups[groupId]) allGroups[groupId] = {};
-        const groupCounts = allGroups[groupId];
-
-        const command = msg.body.trim();
-        if (command === '!swearlist' || command === '!mywords' || command === '!reset') {
-            const isAdmin = await isSenderAdmin(chat, msg.author);
-            if (!isAdmin) return msg.reply('Only group admins can use this command.');
-
-            if (command === '!swearlist') {
-                const sorted = Object.entries(groupCounts).sort((a,b) => b[1]-a[1]).slice(0,10);
-                if (sorted.length === 0) return msg.reply('No one has sworn yet today. Clean group! ✨');
-                let text = `*🏆 Today's Swear Leaderboard*\n*Group: ${chat.name}*\n\n`;
-                let mentions = [];
-                for (let i=0; i<sorted.length; i++) {
-                    const [userId, count] = sorted[i];
-                    const contact = await client.getContactById(userId);
-                    const name = contact.pushname || contact.number;
-                    text += `${i+1}. ${name} - ${count} times\n`;
-                    mentions.push(userId);
-                }
-                text += `\nResets at midnight!`;
-                return chat.sendMessage(text, { mentions });
+    // Pairing code - only if not already logged in
+    if (!state.creds.registered) {
+        setTimeout(async () => {
+            try {
+                const code = await sock.requestPairingCode(PHONE_NUMBER);
+                console.log('PAIRING CODE: ' + code);
+            } catch (e) {
+                console.log('Pairing failed: ' + e.message);
             }
-            if (command === '!mywords') {
-                const myCount = groupCounts[msg.author] || 0;
-                return msg.reply(`You have sworn ${myCount} time(s) today in this group.`);
-            }
-            if (command === '!reset') {
-                allGroups[groupId] = {};
-                saveCounts();
-                return msg.reply("Today's leaderboard for this group reset!");
-            }
+        }, 3000);
+    }
+
+    sock.ev.on('connection.update', (update) => {
+        const { connection, lastDisconnect } = update;
+        if (connection === 'open') {
+            console.log('Swear tracker bot is ready!');
+            setInterval(checkDailyReset, 60 * 1000);
         }
-
-        const text = msg.body.toLowerCase();
-        const hasBannedWord = bannedWords.some(word => {
-            const regex = new RegExp(`\\b${word}\\b`, 'i');
-            return regex.test(text);
-        });
-        if (hasBannedWord) {
-            groupCounts[msg.author] = (groupCounts[msg.author] || 0) + 1;
-            saveCounts();
+        if (connection === 'close') {
+            const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+            console.log('Connection closed, reconnecting: ' + shouldReconnect);
+            if (shouldReconnect) startBot();
         }
-    } catch (err) { console.log('Error:', err.message); }
-});
+    });
 
-client.initialize().then(async () => {
-    setTimeout(async () => {
+    sock.ev.on('messages.upsert', async ({ messages }) => {
         try {
-            const code = await client.requestPairingCode(PHONE_NUMBER);
-            console.log('PAIRING CODE: ' + code);
-        } catch (e) {
-            console.log('Already logged in or pairing failed: ' + e.message);
+            const msg = messages[0];
+            if (!msg.message) return;
+            if (msg.key.fromMe) return;
+
+            const remoteJid = msg.key.remoteJid;
+            if (!remoteJid.endsWith('@g.us')) return; // only groups
+
+            checkDailyReset();
+            const groupId = remoteJid;
+            if (!allGroups[groupId]) allGroups[groupId] = {};
+            const groupCounts = allGroups[groupId];
+
+            const senderId = msg.key.participant || msg.key.remoteJid;
+            const senderName = msg.pushName || senderId.split('@')[0];
+            names[senderId] = senderName;
+            saveNames();
+
+            const text = msg.message.conversation || msg.message.extendedTextMessage?.text || '';
+            const command = text.trim();
+
+            // Get group metadata for admin check
+            async function isAdmin() {
+                try {
+                    const meta = await sock.groupMetadata(groupId);
+                    const p = meta.participants.find(x => x.id === senderId);
+                    return p && (p.admin === 'admin' || p.admin === 'superadmin');
+                } catch (e) { return false; }
+            }
+
+            if (command === '!swearlist' || command === '!mywords' || command === '!reset') {
+                const admin = await isAdmin();
+                if (!admin) {
+                    await sock.sendMessage(groupId, { text: 'Only group admins can use this command.' }, { quoted: msg });
+                    return;
+                }
+
+                if (command === '!swearlist') {
+                    const sorted = Object.entries(groupCounts).sort((a,b) => b[1]-a[1]).slice(0,10);
+                    if (sorted.length === 0) {
+                        await sock.sendMessage(groupId, { text: 'No one has sworn yet today. Clean group! ✨' }, { quoted: msg });
+                        return;
+                    }
+                    let reply = `*🏆 Today's Swear Leaderboard*\n\n`;
+                    // Get group name
+                    try {
+                        const meta = await sock.groupMetadata(groupId);
+                        reply = `*🏆 Today's Swear Leaderboard*\n*Group: ${meta.subject}*\n\n`;
+                    } catch(e) {}
+                    for (let i=0; i<sorted.length; i++) {
+                        const [userId, count] = sorted[i];
+                        const name = names[userId] || userId.split('@')[0];
+                        reply += `${i+1}. ${name} - ${count} times\n`;
+                    }
+                    reply += `\nResets at midnight!`;
+                    await sock.sendMessage(groupId, { text: reply }, { quoted: msg });
+                    return;
+                }
+
+                if (command === '!mywords') {
+                    const myCount = groupCounts[senderId] || 0;
+                    await sock.sendMessage(groupId, { text: `You have sworn ${myCount} time(s) today in this group.` }, { quoted: msg });
+                    return;
+                }
+
+                if (command === '!reset') {
+                    allGroups[groupId] = {};
+                    saveCounts();
+                    await sock.sendMessage(groupId, { text: "Today's leaderboard for this group reset!" }, { quoted: msg });
+                    return;
+                }
+            }
+
+            // Count swears
+            const lower = text.toLowerCase();
+            const hasBanned = bannedWords.some(word => {
+                const regex = new RegExp(`\\b${word}\\b`, 'i');
+                return regex.test(lower);
+            });
+            if (hasBanned) {
+                groupCounts[senderId] = (groupCounts[senderId] || 0) + 1;
+                saveCounts();
+                console.log(`+1 for ${senderName} in ${groupId} - total: ${groupCounts[senderId]}`);
+            }
+
+        } catch (err) {
+            console.log('Error:', err.message);
         }
-    }, 3000);
-});
+    });
+}
+
+startBot();
