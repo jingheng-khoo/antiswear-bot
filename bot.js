@@ -1,3 +1,5 @@
+
+
 const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const fs = require('fs');
@@ -88,20 +90,27 @@ async function startBot() {
         try {
             const msg = messages[0];
             if (!msg.message) return;
-            if (msg.key.fromMe) return;
+            // FIX: Don't ignore own messages - bot is using my personal number
+            // if (msg.key.fromMe) return;
+
             const remoteJid = msg.key.remoteJid;
             if (!remoteJid.endsWith('@g.us')) return;
             checkDailyReset();
             const groupId = remoteJid;
             if (!allGroups[groupId]) allGroups[groupId] = {};
             const groupCounts = allGroups[groupId];
-            const senderId = msg.key.participant || msg.key.remoteJid;
-            const senderName = msg.pushName || senderId.split('@')[0];
+
+            const isMyMessage = msg.key.fromMe;
+            // If it's my message, sender is me (my own JID), not the group
+            const senderId = isMyMessage ? sock.user.id : (msg.key.participant || msg.key.remoteJid);
+            const senderName = msg.pushName || (isMyMessage ? 'Me' : senderId.split('@')[0]);
             names[senderId] = senderName; saveNames();
+
             const text = msg.message.conversation || msg.message.extendedTextMessage?.text || '';
             const command = text.trim();
 
             async function isAdmin() {
+                if (isMyMessage) return true; // I'm the bot owner, always allow me
                 try {
                     const meta = await sock.groupMetadata(groupId);
                     const p = meta.participants.find(x => x.id === senderId);
