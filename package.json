@@ -2,7 +2,8 @@
   "name": "group-bot",
   "main": "bot.js",
   "dependencies": {
-    "whatsapp-web.js": "^1.30.0",
+    "@whiskeysockets/baileys": "^6.7.0",
+    "pino": "^9.0.0",
     "qrcode-terminal": "^0.12.0"
   }
 }
