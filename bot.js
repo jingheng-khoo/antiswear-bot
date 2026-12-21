@@ -1,9 +1,12 @@
-
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const fs = require('fs');
-const express = require('express');
-const QRCode = require('qrcode');
+
+const DB_FILE = 'db.json';
+let db = { counts: {}, muted: {}, lastReset: new Date().toDateString() };
+if (fs.existsSync(DB_FILE)) { try { db = JSON.parse(fs.readFileSync(DB_FILE)); } catch {} }
+function saveDb() { fs.writeFileSync(DB_FILE, JSON.stringify(db)); }
+
 const bannedWords = [
     'fuck',
     'shit',
@@ -20,51 +23,146 @@ const bannedWords = [
     'nigglet',
     'nigger'
 ];
-let allGroups = {}, lastResetDate = new Date().toDateString();
-if (fs.existsSync('swearCounts.json')) { const s = JSON.parse(fs.readFileSync('swearCounts.json')); allGroups = s.allGroups||{}; lastResetDate = s.lastResetDate||lastResetDate; }
-const saveCounts = () => fs.writeFileSync('swearCounts.json', JSON.stringify({allGroups,lastResetDate},null,2));
-const checkReset = () => { const t = new Date().toDateString(); if (t!==lastResetDate){ allGroups={}; lastResetDate=t; saveCounts(); } };
-let names = {}; if (fs.existsSync('names.json')) { try{ names=JSON.parse(fs.readFileSync('names.json')); }catch(e){} }
-const saveNames = () => fs.writeFileSync('names.json', JSON.stringify(names));
-let muted = {}; if (fs.existsSync('muted.json')) { try{ const r=JSON.parse(fs.readFileSync('muted.json')); for(let g in r){ muted[g]=r[g].map(x=>typeof x==='string'?{id:x,until:null}:x); } }catch(e){} }
-const saveMuted = () => fs.writeFileSync('muted.json', JSON.stringify(muted));
-const parseDur = s => { const m=(s||'').toLowerCase().match(/^(\d+)(s|m|h|d)$/); if(!m) return null; return parseInt(m[1])*{s:1000,m:60000,h:3600000,d:86400000}[m[2]]; };
-const fmtLeft = ms => { if(ms<=0) return 'expired'; const s=Math.floor(ms/1000); if(s<60) return s+'s'; const m=Math.floor(s/60); if(m<60) return m+'m'; const h=Math.floor(m/60); if(h<24) return h+'h '+(m%60)+'m'; return Math.floor(h/24)+'d '+(h%24)+'h'; };
-const stillMuted = e => e && (e.until===null || Date.now()<e.until);
-let currentQR=null;
-const app=express();
-app.get('/',(req,res)=>{ if(!currentQR) return res.send('<h2>Bot is already connected! ✅</h2>'); res.send(`<h2>Scan in WhatsApp</h2><img src="/qr.png" style="width:300px">`); });
-app.get('/qr.png',async(req,res)=>{ if(!currentQR) return res.status(404).send('No QR'); res.type('png').send(await QRCode.toBuffer(currentQR)); });
-app.listen(process.env.PORT||3000,()=>console.log('QR page ready'));
-async function startBot(){
-const {state,saveCreds}=await useMultiFileAuthState('auth');
-const {version}=await fetchLatestBaileysVersion();
-const sock=makeWASocket({version,logger:pino({level:'silent'}),printQRInTerminal:false,auth:state,browser:['Chrome','Mac','1.0']});
-sock.ev.on('creds.update',saveCreds);
-sock.ev.on('connection.update',u=>{ const {connection,lastDisconnect,qr}=u; if(qr) currentQR=qr; if(connection==='open'){ currentQR=null; console.log('Swear tracker bot is ready!'); setInterval(checkReset,60000); } if(connection==='close'){ if(lastDisconnect?.error?.output?.statusCode!==DisconnectReason.loggedOut) startBot(); } });
-sock.ev.on('messages.upsert',async({messages})=>{
-try{
-const msg=messages[0]; if(!msg.message) return;
-const gid=msg.key.remoteJid; if(!gid.endsWith('@g.us')) return;
-checkReset(); if(!allGroups[gid]) allGroups[gid]={}; if(!muted[gid]) muted[gid]=[];
-const counts=allGroups[gid]; const isMe=msg.key.fromMe; const sid=isMe?sock.user.id:(msg.key.participant||msg.key.remoteJid);
-const sname=msg.pushName||(isMe?'Me':sid.split('@')[0]); names[sid]=sname; saveNames();
-muted[gid]=muted[gid].filter(e=>stillMuted(e)); saveMuted();
-const text=msg.message.conversation||msg.message.extendedTextMessage?.text||''; const cmd=text.trim();
-const mentioned=msg.message.extendedTextMessage?.contextInfo?.mentionedJid||[];
-const isAdmin=async()=>{ if(isMe) return true; try{ const m=await sock.groupMetadata(gid); const p=m.participants.find(x=>x.id===sid); return p&&(p.admin==='admin'||p.admin==='superadmin'); }catch(e){ return false; } };
-if(cmd.startsWith('!mute ')||cmd.startsWith('!unmute ')||cmd==='!mutelist'){
-const ad=await isAdmin(); if(!ad){ await sock.sendMessage(gid,{text:'Only group admins can use this command.'},{quoted:msg}); return; }
-if(cmd==='!mutelist'){ const a=muted[gid].filter(e=>stillMuted(e)); if(!a.length){ await sock.sendMessage(gid,{text:'No one is muted.'},{quoted:msg}); return; } let r='*🔇 Muted:*\n\n'; for(let e of a) r+=`- ${names[e.id]||e.id.split('@')[0]}${e.until?` - ${fmtLeft(e.until-Date.now())} left`:' - forever'}\n`; await sock.sendMessage(gid,{text:r},{quoted:msg}); return; }
-if(!mentioned.length){ await sock.sendMessage(gid,{text:'Tag someone! Example: !mute @John 10m'},{quoted:msg}); return; }
-const tid=mentioned[0]; const tname=names[tid]||tid.split('@')[0];
-if(cmd.startsWith('!mute ')){ const parts=cmd.split(/\s+/); const ta=parts[parts.length-1]; const isTime=/^(\d+)(s|m|h|d)$/i.test(ta)&&parts.length>2; if(parts.length>2&&!isTime){ await sock.sendMessage(gid,{text:'Time format wrong! Use: !mute @John 10m, 1h, 30s, 1d'},{quoted:msg}); return; } const dur=isTime?parseDur(ta):null; muted[gid]=muted[gid].filter(e=>e.id!==tid); const until=dur?Date.now()+dur:null; muted[gid].push({id:tid,until}); saveMuted(); await sock.sendMessage(gid,{text:`🔇 ${tname} muted${dur?` for ${ta}`:' forever'}.`},{quoted:msg}); if(dur) setTimeout(async()=>{ muted[gid]=muted[gid].filter(e=>e.id!==tid||(e.until&&e.until>Date.now())); saveMuted(); try{ await sock.sendMessage(gid,{text:`🔊 ${tname} auto-unmuted.`}); }catch(e){} },dur); return; }
-if(cmd.startsWith('!unmute ')){ muted[gid]=muted[gid].filter(e=>e.id!==tid); saveMuted(); await sock.sendMessage(gid,{text:`🔊 ${tname} unmuted.`},{quoted:msg}); return; }
+
+function parseDur(s) {
+  const m = s.match(/^(\d+)(s|m|h|d)$/i);
+  if (!m) return 0;
+  const n = parseInt(m[1]);
+  const u = m[2].toLowerCase();
+  if (u === 's') return n * 1000;
+  if (u === 'm') return n * 60 * 1000;
+  if (u === 'h') return n * 60 * 60 * 1000;
+  if (u === 'd') return n * 24 * 60 * 60 * 1000;
+  return 0;
 }
-const me=muted[gid].find(e=>e.id===sid); if(me&&stillMuted(me)&&!isMe){ try{ await sock.sendMessage(gid,{delete:msg.key}); }catch(e){} return; }
-if(cmd==='!menu'||cmd==='!swearlist'||cmd==='!mywords'||cmd==='!reset'){ const ad=await isAdmin(); if(!ad){ await sock.sendMessage(gid,{text:'Only group admins can use this command.'},{quoted:msg}); return; } if(cmd==='!menu'){ await sock.sendMessage(gid,{text:`*🤖 Bot Menu*\n\n*Everyone:*\n!mywords - check your swear count\n!menu - show this menu\n\n*Admins:*\n!swearlist - today's leaderboard\n!reset - reset leaderboard\n!mutelist - who is muted\n!mute @person 10m / 1h / 1d - mute someone\n!unmute @person - unmute someone\n\nSwears are auto-deleted + counted!`},{quoted:msg}); return; } if(cmd==='!swearlist'){ const s=Object.entries(counts).sort((a,b)=>b[1]-a[1]).slice(0,10); if(!s.length){ await sock.sendMessage(gid,{text:'No one has sworn yet today. Clean group! ✨'},{quoted:msg}); return; } let r=`*🏆 Today's Swear Leaderboard*\n\n`; try{ const m=await sock.groupMetadata(gid); r=`*🏆 Today's Swear Leaderboard*\n*Group: ${m.subject}*\n\n`; }catch(e){} for(let i=0;i<s.length;i++) r+=`${i+1}. ${names[s[i][0]]||s[i][0].split('@')[0]} - ${s[i][1]} times\n`; r+=`\nResets at midnight!`; await sock.sendMessage(gid,{text:r},{quoted:msg}); return; } if(cmd==='!mywords'){ await sock.sendMessage(gid,{text:`You have sworn ${counts[sid]||0} time(s) today.`},{quoted:msg}); return; } if(cmd==='!reset'){ allGroups[gid]={}; saveCounts(); await sock.sendMessage(gid,{text:"Today's leaderboard reset!"},{quoted:msg}); return; } }
-const low=text.toLowerCase(); if(bannedWords.some(w=>new RegExp(`\\b${w}\\b`,'i').test(low))){ counts[sid]=(counts[sid]||0)+1; saveCounts(); console.log(`+1 for ${sname} - ${counts[sid]} - deleting swear`); try{ if(!isMe) await sock.sendMessage(gid,{delete:msg.key}); }catch(e){ console.log('Delete swear failed: '+e.message); } }
-}catch(e){ console.log('Error:',e.message); }
-});
+
+async function start() {
+  const { state, saveCreds } = await useMultiFileAuthState('auth');
+  const sock = makeWASocket({ logger: pino({ level: 'silent' }), auth: state, browser: ['Bot', 'Chrome', '1.0'] });
+  sock.ev.on('creds.update', saveCreds);
+
+  sock.ev.on('connection.update', (u) => {
+    const { connection, lastDisconnect } = u;
+    if (connection === 'close') {
+      const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+      console.log('Connection closed, reconnect:', shouldReconnect);
+      if (shouldReconnect) start();
+    } else if (connection === 'open') {
+      console.log('Swear tracker bot is ready!');
+    }
+  });
+
+  sock.ev.on('messages.upsert', async ({ messages }) => {
+    for (const msg of messages) {
+      try {
+        if (!msg.message || msg.key.fromMe) continue;
+        const gid = msg.key.remoteJid;
+        if (!gid.endsWith('@g.us')) continue;
+
+        const text = msg.message.conversation || msg.message.extendedTextMessage?.text || msg.message.imageMessage?.caption || '';
+        if (!text) continue;
+
+        const sender = msg.key.participant || msg.key.remoteJid;
+        const lower = text.toLowerCase();
+        const cmd = lower.trim().split(' ')[0];
+        const mentioned = msg.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
+
+        // Get names
+        const metadata = await sock.groupMetadata(gid);
+        const names = {};
+        for (const p of metadata.participants) names[p.id] = p.notify || p.id.split('@')[0];
+
+        // --- EVERYONE COMMANDS ---
+        if (cmd === '!menu') {
+          await sock.sendMessage(gid, { text: `*🤖 Bot Menu*\n\n*Everyone:*\n!mywords - check your swear count\n!menu - show this menu\n\n*Admins:*\n!swearlist - today's leaderboard\n!reset - reset leaderboard\n!mutelist - who is muted\n!mute @person 10m / 1h / 1d - mute someone\n!unmute @person - unmute someone\n\nSwears are auto-deleted + counted!` }, { quoted: msg });
+          return;
+        }
+
+        if (cmd === '!mywords') {
+          const today = new Date().toDateString();
+          if (db.lastReset !== today) { db.counts = {}; db.lastReset = today; saveDb(); }
+          const c = db.counts[sender] || 0;
+          await sock.sendMessage(gid, { text: `@${sender.split('@')[0]} you have sworn ${c} times today.`, mentions: [sender] }, { quoted: msg });
+          return;
+        }
+
+        const isAdmin = async () => {
+          const meta = await sock.groupMetadata(gid);
+          const me = metadata.participants.find(p => p.id === sender);
+          return me && (me.admin === 'admin' || me.admin === 'superadmin');
+        };
+
+        // --- ADMIN COMMANDS ---
+        if (cmd === '!swearlist' || cmd === '!reset') {
+          const ad = await isAdmin();
+          if (!ad) { await sock.sendMessage(gid, { text: 'Only group admins can use this command.' }, { quoted: msg }); return; }
+          if (cmd === '!swearlist') {
+            const entries = Object.entries(db.counts).sort((a, b) => b[1] - a[1]);
+            if (!entries.length) { await sock.sendMessage(gid, { text: 'No swears today. Clean group! ✨' }, { quoted: msg }); return; }
+            let out = '*📊 Today\'s Swear Leaderboard:*\n\n';
+            entries.forEach(([id, count], i) => { out += `${i + 1}. @${id.split('@')[0]} - ${count}\n`; });
+            await sock.sendMessage(gid, { text: out, mentions: entries.map(e => e[0]) }, { quoted: msg });
+            return;
+          }
+          if (cmd === '!reset') {
+            db.counts = {}; db.lastReset = new Date().toDateString(); saveDb();
+            await sock.sendMessage(gid, { text: 'Leaderboard reset! ✅' }, { quoted: msg });
+            return;
+          }
+        }
+
+        if (cmd.startsWith('!mute ') || cmd.startsWith('!unmute ') || cmd === '!mutelist') {
+          const ad = await isAdmin();
+          if (!ad) { await sock.sendMessage(gid, { text: 'Only group admins can use this command.' }, { quoted: msg }); return; }
+          if (cmd === '!mutelist') {
+            const list = Object.keys(db.muted).filter(id => db.muted[id] > Date.now());
+            if (!list.length) { await sock.sendMessage(gid, { text: 'No one is muted right now.' }, { quoted: msg }); return; }
+            let out = '*🔇 Muted List:*\n';
+            list.forEach(id => { out += `@${id.split('@')[0]} until ${new Date(db.muted[id]).toLocaleTimeString()}\n`; });
+            await sock.sendMessage(gid, { text: out, mentions: list }, { quoted: msg });
+            return;
+          }
+          if (cmd.startsWith('!mute ')) {
+            if (!mentioned.length) { await sock.sendMessage(gid, { text: 'Tag someone! Example: !mute @John 10m' }, { quoted: msg }); return; }
+            const tid = mentioned[0];
+            const tname = names[tid] || tid.split('@')[0];
+            const parts = cmd.split(/\s+/);
+            const ta = parts[parts.length - 1];
+            const dur = parseDur(ta);
+            if (!dur) { await sock.sendMessage(gid, { text: 'Need a time! Example: !mute @John 10m, 1h, 1d' }, { quoted: msg }); return; }
+            db.muted[tid] = Date.now() + dur; saveDb();
+            await sock.sendMessage(gid, { text: `🔇 @${tid.split('@')[0]} muted for ${ta}. Their messages will be deleted.` , mentions: [tid] }, { quoted: msg });
+            return;
+          }
+          if (cmd.startsWith('!unmute ')) {
+            if (!mentioned.length) { await sock.sendMessage(gid, { text: 'Tag someone! Example: !unmute @John' }, { quoted: msg }); return; }
+            const tid = mentioned[0];
+            delete db.muted[tid]; saveDb();
+            await sock.sendMessage(gid, { text: `🔊 @${tid.split('@')[0]} unmuted.` , mentions: [tid] }, { quoted: msg });
+            return;
+          }
+        }
+
+        // --- SWEAR CHECK + MUTE CHECK ---
+        const today = new Date().toDateString();
+        if (db.lastReset !== today) { db.counts = {}; db.lastReset = today; saveDb(); }
+
+        // If muted, delete any message
+        if (db.muted[sender] && db.muted[sender] > Date.now()) {
+          await sock.sendMessage(gid, { delete: msg.key });
+          return;
+        }
+
+        const found = SWEAR_WORDS.some(w => lower.includes(w));
+        if (found) {
+          db.counts[sender] = (db.counts[sender] || 0) + 1; saveDb();
+          await sock.sendMessage(gid, { delete: msg.key });
+          await sock.sendMessage(gid, { text: `@${sender.split('@')[0]} no swearing! Count: ${db.counts[sender]}`, mentions: [sender] });
+        }
+
+      } catch (e) { console.log('Error:', e.message); }
+    }
+  });
 }
-startBot();
+
+start();
