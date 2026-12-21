@@ -8,7 +8,9 @@ const MUTED_FILE = './muted.json';
 
 // ONLY these groups allowed - replace with your IDs from !id
 const ALLOWED_GROUPS = [
-  // '120207123456789@g.us',
+  '120363405788242376@g.us',
+  '120363422736525373@g.us',
+  '120363431396707641@g.us'
 ];
 
 const SWEAR_WORDS = [
