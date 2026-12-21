@@ -1,3 +1,4 @@
+
 const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const fs = require('fs');
@@ -38,15 +39,7 @@ function parseDur(s) {
 
 async function start() {
   const { state, saveCreds } = await useMultiFileAuthState('auth');
-  const sock = makeWASocket({ logger: pino({ level: 'silent' }), auth: state, browser: ['Bot', 'Chrome', '1.0'], printQRInTerminal: false });
-if (!state.creds.registered) {
-  const phone = '6593877145'; // <-- put your bot number here, with country code, no + or spaces. Eg Singapore 65 + 8 digits
-  setTimeout(async () => {
-    const code = await sock.requestPairingCode(phone);
-    console.log('PAIRING CODE:', code);
-    console.log('On the bot phone: WhatsApp > Linked Devices > Link a Device > Link with phone number > enter this code');
-  }, 3000);
-}
+  const sock = makeWASocket({ logger: pino({ level: 'silent' }), auth: state, browser: ['Bot', 'Chrome', '1.0'], printQRInTerminal: true });
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('connection.update', (u) => {
@@ -75,12 +68,11 @@ if (!state.creds.registered) {
         const cmd = lower.trim().split(' ')[0];
         const mentioned = msg.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
 
-        // Get names
         const metadata = await sock.groupMetadata(gid);
         const names = {};
         for (const p of metadata.participants) names[p.id] = p.notify || p.id.split('@')[0];
 
-        // --- EVERYONE COMMANDS ---
+        // --- EVERYONE ---
         if (cmd === '!menu') {
           await sock.sendMessage(gid, { text: `*🤖 Bot Menu*\n\n*Everyone:*\n!mywords - check your swear count\n!menu - show this menu\n\n*Admins:*\n!swearlist - today's leaderboard\n!reset - reset leaderboard\n!mutelist - who is muted\n!mute @person 10m / 1h / 1d - mute someone\n!unmute @person - unmute someone\n\nSwears are auto-deleted + counted!` }, { quoted: msg });
           return;
@@ -96,18 +88,18 @@ if (!state.creds.registered) {
 
         const isAdmin = async () => {
           const meta = await sock.groupMetadata(gid);
-          const me = metadata.participants.find(p => p.id === sender);
+          const me = meta.participants.find(p => p.id === sender);
           return me && (me.admin === 'admin' || me.admin === 'superadmin');
         };
 
-        // --- ADMIN COMMANDS ---
+        // --- ADMIN ---
         if (cmd === '!swearlist' || cmd === '!reset') {
           const ad = await isAdmin();
           if (!ad) { await sock.sendMessage(gid, { text: 'Only group admins can use this command.' }, { quoted: msg }); return; }
           if (cmd === '!swearlist') {
             const entries = Object.entries(db.counts).sort((a, b) => b[1] - a[1]);
             if (!entries.length) { await sock.sendMessage(gid, { text: 'No swears today. Clean group! ✨' }, { quoted: msg }); return; }
-            let out = '*📊 Today\'s Swear Leaderboard:*\n\n';
+            let out = `*📊 Today's Swear Leaderboard:*\n\n`;
             entries.forEach(([id, count], i) => { out += `${i + 1}. @${id.split('@')[0]} - ${count}\n`; });
             await sock.sendMessage(gid, { text: out, mentions: entries.map(e => e[0]) }, { quoted: msg });
             return;
@@ -133,20 +125,19 @@ if (!state.creds.registered) {
           if (cmd.startsWith('!mute ')) {
             if (!mentioned.length) { await sock.sendMessage(gid, { text: 'Tag someone! Example: !mute @John 10m' }, { quoted: msg }); return; }
             const tid = mentioned[0];
-            const tname = names[tid] || tid.split('@')[0];
             const parts = cmd.split(/\s+/);
             const ta = parts[parts.length - 1];
             const dur = parseDur(ta);
             if (!dur) { await sock.sendMessage(gid, { text: 'Need a time! Example: !mute @John 10m, 1h, 1d' }, { quoted: msg }); return; }
             db.muted[tid] = Date.now() + dur; saveDb();
-            await sock.sendMessage(gid, { text: `🔇 @${tid.split('@')[0]} muted for ${ta}. Their messages will be deleted.` , mentions: [tid] }, { quoted: msg });
+            await sock.sendMessage(gid, { text: `🔇 @${tid.split('@')[0]} muted for ${ta}. Their messages will be deleted.`, mentions: [tid] }, { quoted: msg });
             return;
           }
           if (cmd.startsWith('!unmute ')) {
             if (!mentioned.length) { await sock.sendMessage(gid, { text: 'Tag someone! Example: !unmute @John' }, { quoted: msg }); return; }
             const tid = mentioned[0];
             delete db.muted[tid]; saveDb();
-            await sock.sendMessage(gid, { text: `🔊 @${tid.split('@')[0]} unmuted.` , mentions: [tid] }, { quoted: msg });
+            await sock.sendMessage(gid, { text: `🔊 @${tid.split('@')[0]} unmuted.`, mentions: [tid] }, { quoted: msg });
             return;
           }
         }
@@ -155,7 +146,6 @@ if (!state.creds.registered) {
         const today = new Date().toDateString();
         if (db.lastReset !== today) { db.counts = {}; db.lastReset = today; saveDb(); }
 
-        // If muted, delete any message
         if (db.muted[sender] && db.muted[sender] > Date.now()) {
           await sock.sendMessage(gid, { delete: msg.key });
           return;
