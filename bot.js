@@ -124,7 +124,7 @@ async function start() {
           }
         }
 
-        if (cmd.startsWith('!mute ') || cmd.startsWith('!unmute ') || cmd === '!mutelist') {
+        if (cmd===('!mute ') || cmd===('!unmute ') || cmd === '!mutelist') {
           const ad = await isAdmin();
           if (!ad) { await sock.sendMessage(gid, { text: 'Only group admins can use this command.' }, { quoted: msg }); return; }
           if (cmd === '!mutelist') {
