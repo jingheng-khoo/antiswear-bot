@@ -2,7 +2,15 @@
 const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const fs = require('fs');
-const qrcode = require('qrcode-terminal')
+const express = require('express');
+const QRCode = require('qrcode');
+let lastQR = '';
+const app = express();
+app.get('/', (req, res) => {
+  if (!lastQR) return res.send('<h2>Waiting for QR... refresh in 3 seconds</h2>');
+  res.send(`<h2>Scan this with bot phone</h2><img src="${lastQR}" style="width:300px">`);
+});
+app.listen(3000, () => console.log('Open http://localhost:3000 to see QR'));
 
 const DB_FILE = 'db.json';
 let db = { counts: {}, muted: {}, lastReset: new Date().toDateString() };
