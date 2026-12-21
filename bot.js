@@ -16,7 +16,7 @@ const ALLOWED_GROUPS = [
 const SWEAR_WORDS = [
   'fuck', 'shit', 'bitch', 'damn', 'crap', 'bastard', 'asshole',
   'dick', 'pussy', 'whore', 'slut', 'fucker', 'motherfucker',
-  'bullshit', 'cock', 'wank', 'knn', 'ccb', 'cb', 'wtf', 'nigger',
+  'bullshit', 'cock', 'wank', 'knn', 'wtf', 'nigger',
   'nigga', 'faggot', 'retard', 'kys', 'siao', 'lancau', 'pukimak',
   'pundek', 'cheebye', 'chee bye', 'kanina', 'kaninabuch', 'punde',
   'babi', 'bodoh', 'anjing', 'bangsat', 'sial', 'cilaka', 'gila babi'
