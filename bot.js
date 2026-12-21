@@ -44,7 +44,7 @@ async function start() {
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('connection.update', (u) => {
-    const { connection, lastDisconnect } = u;
+    const { connection, lastDisconnect, qr } = u;
     if (qr) {
         console.log('Scan this QR with the bot phone:');
         qrcode.generator(qr, { small: true });
