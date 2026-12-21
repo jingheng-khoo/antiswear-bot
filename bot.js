@@ -7,7 +7,7 @@ let db = { counts: {}, muted: {}, lastReset: new Date().toDateString() };
 if (fs.existsSync(DB_FILE)) { try { db = JSON.parse(fs.readFileSync(DB_FILE)); } catch {} }
 function saveDb() { fs.writeFileSync(DB_FILE, JSON.stringify(db)); }
 
-const bannedWords = [
+const SWEAR_WORDS = [
     'fuck',
     'shit',
     'bitch',
