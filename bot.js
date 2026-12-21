@@ -8,13 +8,11 @@ const MUTED_FILE = './muted.json';
 
 // ONLY these groups allowed - replace with your IDs from !id
 const ALLOWED_GROUPS = [
-  '120363405788242376@g.us',
-  '120363422736525373@g.us',
-  '120363431396707641@g.us'
+  // '120207123456789@g.us',
 ];
 
 const SWEAR_WORDS = [
-  'fuck', 'shit', 'bitch', 'crap', 'bastard', 'asshole',
+  'fuck', 'shit', 'bitch', 'damn', 'crap', 'bastard', 'asshole',
   'dick', 'pussy', 'whore', 'slut', 'fucker', 'motherfucker',
   'bullshit', 'cock', 'wank', 'knn', 'ccb', 'cb', 'wtf', 'nigger',
   'nigga', 'faggot', 'retard', 'kys', 'siao', 'lancau', 'pukimak',
@@ -79,14 +77,9 @@ async function startBot() {
     for (const msg of messages) {
       try {
         if (!msg.message) continue;
-        // NOTE: fromMe check REMOVED on purpose - bot responds to itself too
 
         const jid = msg.key.remoteJid;
         const sender = msg.key.participant || msg.key.remoteJid;
-
-        // --- GROUP WHITELIST ---
-        // If ALLOWED_GROUPS is empty, allow all. If you filled it, only those groups work.
-        if (ALLOWED_GROUPS.length > 0 && !ALLOWED_GROUPS.includes(jid)) return;
 
         // Get text
         const text = msg.message.conversation
@@ -97,11 +90,15 @@ async function startBot() {
         const lower = text.toLowerCase().trim();
         const cmd = lower.split(' ')[0];
 
-        // --- !id command - get group ID ---
+        // --- !id command - works in ALL groups even if not allowed ---
         if (text.trim() === '!id') {
           await sock.sendMessage(jid, { text: `Group ID:\n${jid}` });
           continue;
         }
+
+        // --- GROUP WHITELIST ---
+        // If ALLOWED_GROUPS is empty, allow all. If you filled it, only those groups work.
+        if (ALLOWED_GROUPS.length > 0 && !ALLOWED_GROUPS.includes(jid)) return;
 
         const isGroup = jid.endsWith('@g.us');
 
@@ -233,7 +230,6 @@ async function startBot() {
           saveData();
           const count = data[jid][sender];
 
-          // Delete if bot is admin
           if (isBotAdmin) {
             try { await sock.sendMessage(jid, { delete: msg.key }); } catch {}
           }
