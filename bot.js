@@ -69,7 +69,7 @@ async function start() {
   sock.ev.on('messages.upsert', async ({ messages }) => {
     for (const msg of messages) {
       try {
-        if (!msg.message || msg.key.fromMe) continue;
+        if (!msg.message) continue;
         const gid = msg.key.remoteJid;
         if (!gid.endsWith('@g.us')) continue;
 
