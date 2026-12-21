@@ -51,12 +51,12 @@ async function start() {
   const sock = makeWASocket({ logger: pino({ level: 'silent' }), auth: state, browser: ['Bot', 'Chrome', '1.0'], printQRInTerminal: true });
   sock.ev.on('creds.update', saveCreds);
 
-  sock.ev.on('connection.update', (u) => {
-    const { connection, lastDisconnect, qr } = u;
-    if (qr) {
-        console.log('Scan this QR with the bot phone:');
-        qrcode.generator(qr, { small: true });
-    }
+  sock.ev.on('connection.update', async (u) => {
+  const { connection, lastDisconnect, qr } = u;
+  if (qr) {
+    lastQR = await QRCode.toDataURL(qr);
+    console.log('QR ready! Open http://localhost:3000 in Chrome');
+  }
     if (connection === 'close') {
       const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
       console.log('Connection closed, reconnect:', shouldReconnect);
