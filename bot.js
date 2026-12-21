@@ -38,7 +38,15 @@ function parseDur(s) {
 
 async function start() {
   const { state, saveCreds } = await useMultiFileAuthState('auth');
-  const sock = makeWASocket({ logger: pino({ level: 'silent' }), auth: state, browser: ['Bot', 'Chrome', '1.0'] });
+  const sock = makeWASocket({ logger: pino({ level: 'silent' }), auth: state, browser: ['Bot', 'Chrome', '1.0'], printQRInTerminal: false });
+if (!state.creds.registered) {
+  const phone = '6593877145'; // <-- put your bot number here, with country code, no + or spaces. Eg Singapore 65 + 8 digits
+  setTimeout(async () => {
+    const code = await sock.requestPairingCode(phone);
+    console.log('PAIRING CODE:', code);
+    console.log('On the bot phone: WhatsApp > Linked Devices > Link a Device > Link with phone number > enter this code');
+  }, 3000);
+}
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('connection.update', (u) => {
