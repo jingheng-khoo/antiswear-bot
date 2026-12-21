@@ -2,6 +2,7 @@
 const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const fs = require('fs');
+const qrcode = require('qrcode-terminal')
 
 const DB_FILE = 'db.json';
 let db = { counts: {}, muted: {}, lastReset: new Date().toDateString() };
@@ -44,6 +45,10 @@ async function start() {
 
   sock.ev.on('connection.update', (u) => {
     const { connection, lastDisconnect } = u;
+    if (qr) {
+        console.log('Scan this QR with the bot phone:');
+        qrcode.generator(qr, { small: true });
+    }
     if (connection === 'close') {
       const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
       console.log('Connection closed, reconnect:', shouldReconnect);
