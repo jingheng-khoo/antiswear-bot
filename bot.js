@@ -8,13 +8,14 @@ const MUTED_FILE = './muted.json';
 const WORDS_FILE = './words.json';
 const BOTSTATE_FILE = './botstate.json';
 const SPAM_FILE = './spam.json';
+const SWEAR_FILE = './swear.json';
 
 const ALLOWED_GROUPS = [];
 
 // Anti-spam settings
-const SPAM_LIMIT = 5; // messages
-const SPAM_WINDOW = 5000; // in 5 seconds
-const SPAM_MUTE_MS = 60 * 1000; // auto mute 1m on 2nd spam
+const SPAM_LIMIT = 5;
+const SPAM_WINDOW = 5000;
+const SPAM_MUTE_MS = 60 * 1000;
 
 const DEFAULT_SWEAR_WORDS = [
   'fuck', 'shit', 'bitch', 'crap', 'bastard', 'asshole',
@@ -33,20 +34,24 @@ if (fs.existsSync(MUTED_FILE)) { try { muted = JSON.parse(fs.readFileSync(MUTED_
 let SWEAR_WORDS = [...DEFAULT_SWEAR_WORDS];
 if (fs.existsSync(WORDS_FILE)) { try { SWEAR_WORDS = JSON.parse(fs.readFileSync(WORDS_FILE, 'utf8')); } catch { SWEAR_WORDS = [...DEFAULT_SWEAR_WORDS]; } }
 
-// !on / !off per group: { groupId: true/false } - default OFF, need !on
+// !on / !off per group - default OFF
 let botState = {};
 if (fs.existsSync(BOTSTATE_FILE)) { try { botState = JSON.parse(fs.readFileSync(BOTSTATE_FILE, 'utf8')); } catch { botState = {}; } }
 
-// !spam allow / disallow per group: { groupId: true = allow spam, false = disallow spam }
-// default = NOT allowed (anti-spam ON) - need !spam allow only in spam chat
+// !spam allow / disallow - default NOT allowed (anti-spam ON)
 let spamAllowed = {};
 if (fs.existsSync(SPAM_FILE)) { try { spamAllowed = JSON.parse(fs.readFileSync(SPAM_FILE, 'utf8')); } catch { spamAllowed = {}; } }
+
+// !swear allow / disallow - default ALLOWED (no delete/warn)
+let swearAllowed = {};
+if (fs.existsSync(SWEAR_FILE)) { try { swearAllowed = JSON.parse(fs.readFileSync(SWEAR_FILE, 'utf8')); } catch { swearAllowed = {}; } }
 
 function saveData() { fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2)); }
 function saveMuted() { fs.writeFileSync(MUTED_FILE, JSON.stringify(muted, null, 2)); }
 function saveWords() { fs.writeFileSync(WORDS_FILE, JSON.stringify(SWEAR_WORDS, null, 2)); }
 function saveBotState() { fs.writeFileSync(BOTSTATE_FILE, JSON.stringify(botState, null, 2)); }
 function saveSpam() { fs.writeFileSync(SPAM_FILE, JSON.stringify(spamAllowed, null, 2)); }
+function saveSwear() { fs.writeFileSync(SWEAR_FILE, JSON.stringify(swearAllowed, null, 2)); }
 
 function parseDur(str) {
   if (!str) return 0;
@@ -95,6 +100,8 @@ async function startBot() {
     for (const msg of messages) {
       try {
         if (!msg.message) continue;
+        if (msg.key.fromMe) continue; // FIX: ignore bot's own messages (fixes !words deleting itself)
+
         const jid = msg.key.remoteJid;
         const sender = msg.key.participant || msg.key.remoteJid;
 
@@ -132,7 +139,7 @@ async function startBot() {
           } catch {}
         }
 
-        // --- !on / !off - must work even when bot is OFF ---
+        // --- !on / !off - works even when bot is OFF ---
         if (lower === '!on' || lower === '!off') {
           if (!isAdmin) { await sock.sendMessage(jid, { text: 'Only admins can do that.' }); continue; }
           if (lower === '!on') {
@@ -147,7 +154,7 @@ async function startBot() {
           continue;
         }
 
-        // --- Default OFF: bot only works if you did !on in this group ---
+        // --- Default OFF ---
         if (botState[jid] !== true) return;
 
         // --- !spam allow / disallow ---
@@ -170,6 +177,26 @@ async function startBot() {
           continue;
         }
 
+        // --- !swear allow / disallow ---
+        if (lower === '!swear allow' || lower === '!swear disallow') {
+          if (!isAdmin) { await sock.sendMessage(jid, { text: 'Only admins can do that.' }); continue; }
+          if (lower === '!swear allow') {
+            swearAllowed[jid] = true;
+            saveSwear();
+            await sock.sendMessage(jid, { text: '✅ Swearing ALLOWED here. Bot will NOT delete / warn 😈' });
+          } else {
+            swearAllowed[jid] = false;
+            saveSwear();
+            await sock.sendMessage(jid, { text: '✅ Swearing DISALLOWED here. Bot WILL delete + warn + count 🤬' });
+          }
+          continue;
+        }
+        if (lower === '!swear status') {
+          const allowed = swearAllowed[jid] !== false; // default true = ALLOWED
+          await sock.sendMessage(jid, { text: allowed ? 'Swearing is ALLOWED here 😈 bot will NOT delete' : 'Swearing is DISALLOWED here 🤬 bot WILL delete + warn' });
+          continue;
+        }
+
         // --- MUTE CHECK ---
         if (isGroup && muted[jid] && muted[jid][sender]) {
           const until = muted[jid][sender];
@@ -183,7 +210,7 @@ async function startBot() {
         }
 
         // --- ANTI-SPAM CHECK ---
-        // Default = spam NOT allowed, so anti-spam runs unless you did !spam allow
+        // Default NOT allowed: runs unless you did !spam allow
         if (isGroup && !isAdmin && !lower.startsWith('!') && spamAllowed[jid] !== true) {
           const key = `${jid}|${sender}`;
           const now = Date.now();
@@ -222,6 +249,8 @@ async function startBot() {
 !on / !off - turn bot on/off for THIS group (admin)
 !spam allow / !spam disallow - allow/disallow spam in THIS group (admin)
 !spam status - check spam setting
+!swear allow / !swear disallow - allow/disallow swearing in THIS group (admin)
+!swear status - check swear setting
 !reset - reset all counts (admin only)
 !mute @user 1m / 1h / 1d - mute someone (admin)
 !unmute @user - unmute (admin)
@@ -376,7 +405,9 @@ async function startBot() {
         }
 
         // --- SWEAR DETECTION ---
-        const foundSwear = SWEAR_WORDS.some(w => lower.includes(w));
+        // Only if swearing is DISALLOWED in this group (default = ALLOWED, so off by default)
+        // And never on commands (fixes !words, !addword, etc.)
+        const foundSwear = !lower.startsWith('!') && swearAllowed[jid] === false && SWEAR_WORDS.some(w => lower.includes(w));
         if (foundSwear && isGroup) {
           if (!data[jid]) data[jid] = {};
           data[jid][sender] = (data[jid][sender] || 0) + 1;
