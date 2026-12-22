@@ -6,16 +6,18 @@ const fs = require('fs');
 const DATA_FILE = './data.json';
 const MUTED_FILE = './muted.json';
 const WORDS_FILE = './words.json';
+const BOTSTATE_FILE = './botstate.json';
+const SPAM_FILE = './spam.json';
 
-// ONLY these groups allowed - replace with your IDs from !id
-const ALLOWED_GROUPS = [
-  '120363405788242376@g.us',
-  '120363422736525373@g.us',
-  '120363431396707641@g.us'
-];
+const ALLOWED_GROUPS = [];
+
+// Anti-spam settings
+const SPAM_LIMIT = 5; // messages
+const SPAM_WINDOW = 5000; // in 5 seconds
+const SPAM_MUTE_MS = 60 * 1000; // auto mute 1m on 2nd spam
 
 const DEFAULT_SWEAR_WORDS = [
-  'fuck', 'shit', 'bitch', 'crap', 'bastard', 'asshole',
+  'fuck', 'shit', 'bitch', 'damn', 'crap', 'bastard', 'asshole',
   'dick', 'pussy', 'whore', 'slut', 'fucker', 'motherfucker',
   'bullshit', 'cock', 'wank', 'knn', 'ccb', 'wtf', 'nigger',
   'nigga', 'faggot', 'retard', 'kys', 'siao', 'lancau', 'pukimak',
@@ -25,21 +27,26 @@ const DEFAULT_SWEAR_WORDS = [
 
 // ============ DATA ============
 let data = {};
-if (fs.existsSync(DATA_FILE)) {
-  try { data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch { data = {}; }
-}
+if (fs.existsSync(DATA_FILE)) { try { data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch { data = {}; } }
 let muted = {};
-if (fs.existsSync(MUTED_FILE)) {
-  try { muted = JSON.parse(fs.readFileSync(MUTED_FILE, 'utf8')); } catch { muted = {}; }
-}
-// Swear words - saved so !addword survives restart
+if (fs.existsSync(MUTED_FILE)) { try { muted = JSON.parse(fs.readFileSync(MUTED_FILE, 'utf8')); } catch { muted = {}; } }
 let SWEAR_WORDS = [...DEFAULT_SWEAR_WORDS];
-if (fs.existsSync(WORDS_FILE)) {
-  try { SWEAR_WORDS = JSON.parse(fs.readFileSync(WORDS_FILE, 'utf8')); } catch { SWEAR_WORDS = [...DEFAULT_SWEAR_WORDS]; }
-}
+if (fs.existsSync(WORDS_FILE)) { try { SWEAR_WORDS = JSON.parse(fs.readFileSync(WORDS_FILE, 'utf8')); } catch { SWEAR_WORDS = [...DEFAULT_SWEAR_WORDS]; } }
+
+// !on / !off per group: { groupId: true/false } - default OFF, need !on
+let botState = {};
+if (fs.existsSync(BOTSTATE_FILE)) { try { botState = JSON.parse(fs.readFileSync(BOTSTATE_FILE, 'utf8')); } catch { botState = {}; } }
+
+// !spam allow / disallow per group: { groupId: true = allow spam, false = disallow spam }
+// default = NOT allowed (anti-spam ON) - need !spam allow only in spam chat
+let spamAllowed = {};
+if (fs.existsSync(SPAM_FILE)) { try { spamAllowed = JSON.parse(fs.readFileSync(SPAM_FILE, 'utf8')); } catch { spamAllowed = {}; } }
+
 function saveData() { fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2)); }
 function saveMuted() { fs.writeFileSync(MUTED_FILE, JSON.stringify(muted, null, 2)); }
 function saveWords() { fs.writeFileSync(WORDS_FILE, JSON.stringify(SWEAR_WORDS, null, 2)); }
+function saveBotState() { fs.writeFileSync(BOTSTATE_FILE, JSON.stringify(botState, null, 2)); }
+function saveSpam() { fs.writeFileSync(SPAM_FILE, JSON.stringify(spamAllowed, null, 2)); }
 
 function parseDur(str) {
   if (!str) return 0;
@@ -60,6 +67,9 @@ function formatDur(ms) {
   return Math.floor(h / 24) + 'd';
 }
 
+const spamTracker = new Map();
+const spamWarned = new Map();
+
 async function startBot() {
   const { state, saveCreds } = await useMultiFileAuthState('auth');
   const sock = makeWASocket({
@@ -69,7 +79,6 @@ async function startBot() {
   });
 
   sock.ev.on('creds.update', saveCreds);
-
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect, qr } = update;
     if (qr) console.log('SCAN THIS QR:', qr);
@@ -86,7 +95,6 @@ async function startBot() {
     for (const msg of messages) {
       try {
         if (!msg.message) continue;
-
         const jid = msg.key.remoteJid;
         const sender = msg.key.participant || msg.key.remoteJid;
 
@@ -97,17 +105,70 @@ async function startBot() {
           || '';
         const lower = text.toLowerCase().trim();
         const cmd = lower.split(' ')[0];
+        const isGroup = jid.endsWith('@g.us');
 
-        // --- !id - works in ALL groups even if not allowed ---
+        // --- !id always works ---
         if (text.trim() === '!id') {
           await sock.sendMessage(jid, { text: `Group ID:\n${jid}` });
           continue;
         }
 
-        // --- GROUP WHITELIST ---
         if (ALLOWED_GROUPS.length > 0 && !ALLOWED_GROUPS.includes(jid)) return;
 
-        const isGroup = jid.endsWith('@g.us');
+        // --- Admin check ---
+        let isAdmin = false;
+        let isBotAdmin = false;
+        if (isGroup) {
+          try {
+            const metadata = await sock.groupMetadata(jid);
+            const senderAlt = msg.key.participantAlt || msg.key.remoteJidAlt || '';
+            const senderIds = [sender, senderAlt, msg.key.participant].filter(Boolean);
+            const botIds = [sock.user.id, sock.user.id.split(':')[0] + '@s.whatsapp.net', sock.user.lid].filter(Boolean);
+            const norm = (id) => id.split('@')[0].split(':')[0];
+            const me = metadata.participants.find(p => senderIds.some(s => norm(p.id) === norm(s) || p.id === s || p.lid === s));
+            isAdmin = !!(me && (me.admin === 'admin' || me.admin === 'superadmin'));
+            const bot = metadata.participants.find(p => botIds.some(b => norm(p.id) === norm(b) || p.id === b || p.lid === b));
+            isBotAdmin = !!(bot && (bot.admin === 'admin' || bot.admin === 'superadmin'));
+          } catch {}
+        }
+
+        // --- !on / !off - must work even when bot is OFF ---
+        if (lower === '!on' || lower === '!off') {
+          if (!isAdmin) { await sock.sendMessage(jid, { text: 'Only admins can do that.' }); continue; }
+          if (lower === '!on') {
+            botState[jid] = true;
+            saveBotState();
+            await sock.sendMessage(jid, { text: '✅ Bot ON for this group.' });
+          } else {
+            botState[jid] = false;
+            saveBotState();
+            await sock.sendMessage(jid, { text: '❌ Bot OFF for this group. Send !on to turn it back on.' });
+          }
+          continue;
+        }
+
+        // --- Default OFF: bot only works if you did !on in this group ---
+        if (botState[jid] !== true) return;
+
+        // --- !spam allow / disallow ---
+        if (lower === '!spam allow' || lower === '!spam disallow') {
+          if (!isAdmin) { await sock.sendMessage(jid, { text: 'Only admins can do that.' }); continue; }
+          if (lower === '!spam allow') {
+            spamAllowed[jid] = true;
+            saveSpam();
+            await sock.sendMessage(jid, { text: '✅ Spam ALLOWED here. Anti-spam OFF 😈' });
+          } else {
+            spamAllowed[jid] = false;
+            saveSpam();
+            await sock.sendMessage(jid, { text: '✅ Spam DISALLOWED here. Anti-spam ON — 5 msgs in 5 sec = deleted + warn.' });
+          }
+          continue;
+        }
+        if (lower === '!spam status') {
+          const allowed = spamAllowed[jid] === true; // default false = NOT allowed
+          await sock.sendMessage(jid, { text: allowed ? 'Spam is ALLOWED here ❌ anti-spam OFF' : 'Spam is DISALLOWED here ✅ anti-spam ON' });
+          continue;
+        }
 
         // --- MUTE CHECK ---
         if (isGroup && muted[jid] && muted[jid][sender]) {
@@ -121,26 +182,32 @@ async function startBot() {
           }
         }
 
-        // --- Get group metadata for admin check ---
-        let isAdmin = false;
-        let isBotAdmin = false;
-        let metadata = null;
-        if (isGroup) {
-          try {
-            metadata = await sock.groupMetadata(jid);
-            const senderAlt = msg.key.participantAlt || msg.key.remoteJidAlt || '';
-            const senderIds = [sender, senderAlt, msg.key.participant].filter(Boolean);
-            const botIds = [sock.user.id, sock.user.id.split(':')[0] + '@s.whatsapp.net', sock.user.lid].filter(Boolean);
-            const norm = (id) => id.split('@')[0].split(':')[0];
-            const me = metadata.participants.find(p => 
-              senderIds.some(s => norm(p.id) === norm(s) || p.id === s || p.lid === s)
-            );
-            isAdmin = !!(me && (me.admin === 'admin' || me.admin === 'superadmin'));
-            const bot = metadata.participants.find(p => 
-              botIds.some(b => norm(p.id) === norm(b) || p.id === b || p.lid === b)
-            );
-            isBotAdmin = !!(bot && (bot.admin === 'admin' || bot.admin === 'superadmin'));
-          } catch {}
+        // --- ANTI-SPAM CHECK ---
+        // Default = spam NOT allowed, so anti-spam runs unless you did !spam allow
+        if (isGroup && !isAdmin && !lower.startsWith('!') && spamAllowed[jid] !== true) {
+          const key = `${jid}|${sender}`;
+          const now = Date.now();
+          let times = spamTracker.get(key) || [];
+          times = times.filter(t => now - t < SPAM_WINDOW);
+          times.push(now);
+          spamTracker.set(key, times);
+
+          if (times.length >= SPAM_LIMIT) {
+            if (isBotAdmin) { try { await sock.sendMessage(jid, { delete: msg.key }); } catch {} }
+            spamTracker.set(key, []);
+            const warns = (spamWarned.get(key) || 0) + 1;
+            spamWarned.set(key, warns);
+            if (warns >= 2) {
+              if (!muted[jid]) muted[jid] = {};
+              muted[jid][sender] = Date.now() + SPAM_MUTE_MS;
+              saveMuted();
+              spamWarned.set(key, 0);
+              await sock.sendMessage(jid, { text: `@${sender.split('@')[0]} muted 1m for spamming 🔇`, mentions: [sender] });
+            } else {
+              await sock.sendMessage(jid, { text: `@${sender.split('@')[0]} stop spamming! Next time = 1m mute ⚠️`, mentions: [sender] });
+            }
+            continue;
+          }
         }
 
         // --- COMMANDS ---
@@ -152,6 +219,9 @@ async function startBot() {
 !leaderboard / !lb - top swearers
 !menu - this menu
 !id - get group ID
+!on / !off - turn bot on/off for THIS group (admin)
+!spam allow / !spam disallow - allow/disallow spam in THIS group (admin)
+!spam status - check spam setting
 !reset - reset all counts (admin only)
 !mute @user 1m / 1h / 1d - mute someone (admin)
 !unmute @user - unmute (admin)
@@ -181,26 +251,20 @@ async function startBot() {
             await sock.sendMessage(jid, { text: 'No swears yet. Clean group 😇' });
           } else {
             let txt = '🏆 *SWEAR LEADERBOARD* 🏆\n\n';
-            sorted.forEach(([user, count], i) => {
-              txt += `${i + 1}. @${user.split('@')[0]} - ${count}\n`;
-            });
+            sorted.forEach(([user, count], i) => { txt += `${i + 1}. @${user.split('@')[0]} - ${count}\n`; });
             await sock.sendMessage(jid, { text: txt, mentions: sorted.map(([u]) => u) });
           }
           continue;
         }
 
-        // --- !addword / !removeword / !words ---
         if (cmd === '!addword' || cmd === '!removeword' || cmd === '!words') {
           if (!isAdmin) { await sock.sendMessage(jid, { text: 'Only admins can do that.' }); continue; }
-
           if (cmd === '!words') {
             await sock.sendMessage(jid, { text: `📝 *SWEAR WORDS (${SWEAR_WORDS.length})*\n\n${SWEAR_WORDS.join(', ')}` });
             continue;
           }
-
           const word = lower.split(/\s+/)[1];
-          if (!word) { await sock.sendMessage(jid, { text: `Usage: ${cmd} xxx\nExample: ${cmd} stupid` }); continue; }
-
+          if (!word) { await sock.sendMessage(jid, { text: `Usage: ${cmd} xxx` }); continue; }
           if (cmd === '!addword') {
             if (SWEAR_WORDS.includes(word)) { await sock.sendMessage(jid, { text: `"${word}" is already in the list.` }); continue; }
             SWEAR_WORDS.push(word);
@@ -208,7 +272,6 @@ async function startBot() {
             await sock.sendMessage(jid, { text: `✅ Added "${word}" to swear list. Total: ${SWEAR_WORDS.length}` });
             continue;
           }
-
           if (cmd === '!removeword') {
             if (!SWEAR_WORDS.includes(word)) { await sock.sendMessage(jid, { text: `"${word}" is not in the list.` }); continue; }
             SWEAR_WORDS = SWEAR_WORDS.filter(w => w !== word);
@@ -218,16 +281,13 @@ async function startBot() {
           }
         }
 
-        // --- !kick / !promote / !demote ---
         if (cmd === '!kick' || cmd === '!promote' || cmd === '!demote') {
           if (!isAdmin) { await sock.sendMessage(jid, { text: 'Only admins can do that.' }); continue; }
           if (!isGroup) { await sock.sendMessage(jid, { text: 'This only works in groups.' }); continue; }
           if (!isBotAdmin) { await sock.sendMessage(jid, { text: 'Bot needs to be admin to do that.' }); continue; }
-
           const mentioned = msg.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
-          if (mentioned.length === 0) { await sock.sendMessage(jid, { text: `Usage: ${cmd} @user\nExample: ${cmd} @John` }); continue; }
+          if (mentioned.length === 0) { await sock.sendMessage(jid, { text: `Usage: ${cmd} @user` }); continue; }
           const target = mentioned[0];
-
           try {
             if (cmd === '!kick') {
               await sock.groupParticipantsUpdate(jid, [target], 'remove');
@@ -241,7 +301,7 @@ async function startBot() {
               await sock.groupParticipantsUpdate(jid, [target], 'demote');
               await sock.sendMessage(jid, { text: `@${target.split('@')[0]} demoted from admin`, mentions: [target] });
             }
-          } catch { await sock.sendMessage(jid, { text: 'Failed. Is bot admin? Is target already admin / not admin?' }); }
+          } catch { await sock.sendMessage(jid, { text: 'Failed. Is bot admin?' }); }
           continue;
         }
 
@@ -255,7 +315,6 @@ async function startBot() {
 
         if (cmd === '!mute' || cmd === '!unmute' || cmd === '!mutelist') {
           if (!isAdmin) { await sock.sendMessage(jid, { text: 'Only admins can do that.' }); continue; }
-
           if (lower === '!mute group') {
             if (!isGroup) { await sock.sendMessage(jid, { text: 'This only works in groups.' }); continue; }
             if (!isBotAdmin) { await sock.sendMessage(jid, { text: 'Bot needs to be admin to lock the group.' }); continue; }
@@ -265,7 +324,6 @@ async function startBot() {
             } catch { await sock.sendMessage(jid, { text: 'Failed to mute group. Is bot admin?' }); }
             continue;
           }
-
           if (lower === '!unmute group') {
             if (!isGroup) { await sock.sendMessage(jid, { text: 'This only works in groups.' }); continue; }
             if (!isBotAdmin) { await sock.sendMessage(jid, { text: 'Bot needs to be admin to unlock the group.' }); continue; }
@@ -275,7 +333,6 @@ async function startBot() {
             } catch { await sock.sendMessage(jid, { text: 'Failed to unmute group. Is bot admin?' }); }
             continue;
           }
-
           if (cmd === '!mutelist') {
             const list = muted[jid] || {};
             const entries = Object.entries(list).filter(([_, until]) => Date.now() < until);
@@ -288,7 +345,6 @@ async function startBot() {
             }
             continue;
           }
-
           if (cmd === '!mute') {
             const mentioned = msg.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
             const parts = lower.split(/\s+/);
@@ -305,7 +361,6 @@ async function startBot() {
             await sock.sendMessage(jid, { text: `@${target.split('@')[0]} muted for ${formatDur(ms)} 🔇`, mentions: [target] });
             continue;
           }
-
           if (cmd === '!unmute') {
             const mentioned = msg.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
             if (mentioned.length === 0) {
@@ -327,11 +382,7 @@ async function startBot() {
           data[jid][sender] = (data[jid][sender] || 0) + 1;
           saveData();
           const count = data[jid][sender];
-
-          if (isBotAdmin) {
-            try { await sock.sendMessage(jid, { delete: msg.key }); } catch {}
-          }
-
+          if (isBotAdmin) { try { await sock.sendMessage(jid, { delete: msg.key }); } catch {} }
           await sock.sendMessage(jid, {
             text: `@${sender.split('@')[0]} no swearing! Count: ${count} 🤬`,
             mentions: [sender]
