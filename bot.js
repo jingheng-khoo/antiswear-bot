@@ -10,6 +10,7 @@ const BOTSTATE_FILE = './botstate.json';
 const SPAM_FILE = './spam.json';
 const SWEAR_FILE = './swear.json';
 
+// Leave empty [] = bot can be turned on in ANY group with !on
 const ALLOWED_GROUPS = [];
 
 // Anti-spam settings
@@ -406,7 +407,7 @@ async function startBot() {
         // --- SWEAR DETECTION ---
         // Only if swearing is DISALLOWED in this group (default = ALLOWED, so off by default)
         // And never on commands (fixes !words, !addword, etc.)
-        const foundSwear = !lower.startsWith('!') && swearAllowed[jid] === false && SWEAR_WORDS.some(w => lower.includes(w));
+        const foundSwear = !msg.key.fromMe && !lower.startsWith('!') && swearAllowed[jid] === false && SWEAR_WORDS.some(w => lower.includes(w));
         if (foundSwear && isGroup) {
           if (!data[jid]) data[jid] = {};
           data[jid][sender] = (data[jid][sender] || 0) + 1;
