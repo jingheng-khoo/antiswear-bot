@@ -117,21 +117,33 @@ async function startBot() {
           }
         }
 
-        // --- Get group metadata for admin check ---
+                // --- Get group metadata for admin check ---
         let isAdmin = false;
         let isBotAdmin = false;
         let metadata = null;
         if (isGroup) {
           try {
             metadata = await sock.groupMetadata(jid);
-            const me = metadata.participants.find(p => p.id === sender);
-            isAdmin = !!(me && (me.admin === 'admin' || me.admin === 'superadmin'));
-            const botId = sock.user.id.split(':')[0] + '@s.whatsapp.net';
-            const bot = metadata.participants.find(p => p.id === botId || p.id === sock.user.id);
-            isBotAdmin = !!(bot && (bot.admin === 'admin' || bot.admin === 'superadmin'));
-          } catch {}
-        }
+            // sender can be @lid or @s.whatsapp.net, check both + alt
+            const senderAlt = msg.key.participantAlt || msg.key.remoteJidAlt || '';
+            const senderIds = [sender, senderAlt, msg.key.participant].filter(Boolean);
+            const botIds = [sock.user.id, sock.user.id.split(':')[0] + '@s.whatsapp.net', sock.user.lid].filter(Boolean);
 
+            const norm = (id) => id.split('@')[0].split(':')[0];
+            const me = metadata.participants.find(p => 
+              senderIds.some(s => norm(p.id) === norm(s) || p.id === s || p.lid === s)
+            );
+            isAdmin = !!(me && (me.admin === 'admin' || me.admin === 'superadmin'));
+
+            const bot = metadata.participants.find(p => 
+              botIds.some(b => norm(p.id) === norm(b) || p.id === b || p.lid === b)
+            );
+            isBotAdmin = !!(bot && (bot.admin === 'admin' || bot.admin === 'superadmin'));
+
+            // Debug - remove later if you want
+            console.log('SENDER:', sender, 'ALT:', senderAlt, 'isAdmin:', isAdmin, 'isBotAdmin:', isBotAdmin);
+          } catch (e) { console.log('admin check err', e.message); }
+        }
         // --- COMMANDS ---
         if (cmd === '!menu' || cmd === '!help') {
           await sock.sendMessage(jid, { text:
