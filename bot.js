@@ -17,7 +17,7 @@ const SPAM_WINDOW = 5000; // in 5 seconds
 const SPAM_MUTE_MS = 60 * 1000; // auto mute 1m on 2nd spam
 
 const DEFAULT_SWEAR_WORDS = [
-  'fuck', 'shit', 'bitch', 'damn', 'crap', 'bastard', 'asshole',
+  'fuck', 'shit', 'bitch', 'crap', 'bastard', 'asshole',
   'dick', 'pussy', 'whore', 'slut', 'fucker', 'motherfucker',
   'bullshit', 'cock', 'wank', 'knn', 'ccb', 'wtf', 'nigger',
   'nigga', 'faggot', 'retard', 'kys', 'siao', 'lancau', 'pukimak',
