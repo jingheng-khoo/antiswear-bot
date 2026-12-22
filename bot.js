@@ -14,12 +14,13 @@ const ALLOWED_GROUPS = [
 ];
 
 const SWEAR_WORDS = [
-  'fuck', 'shit', 'bitch', 'damn', 'crap', 'bastard', 'asshole',
+  'fuck', 'shit', 'bitch', 'crap', 'bastard', 'asshole',
   'dick', 'pussy', 'whore', 'slut', 'fucker', 'motherfucker',
   'bullshit', 'cock', 'wank', 'knn', 'ccb', 'wtf', 'nigger',
   'nigga', 'faggot', 'retard', 'kys', 'siao', 'lancau', 'pukimak',
   'pundek', 'cheebye', 'chee bye', 'kanina', 'kaninabuch', 'punde',
-  'babi', 'bodoh', 'anjing', 'bangsat', 'sial', 'cilaka', 'gila babi'
+  'babi', 'bodoh', 'anjing', 'bangsat', 'sial', 'cilaka', 'gila babi',
+  'goon'
 ];
 // NOTE: removed 'cb' - it was false-triggering on codes like rhUCBbL4S
 
