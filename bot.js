@@ -16,11 +16,12 @@ const ALLOWED_GROUPS = [
 const SWEAR_WORDS = [
   'fuck', 'shit', 'bitch', 'damn', 'crap', 'bastard', 'asshole',
   'dick', 'pussy', 'whore', 'slut', 'fucker', 'motherfucker',
-  'bullshit', 'cock', 'wank', 'knn', 'wtf', 'nigger',
+  'bullshit', 'cock', 'wank', 'knn', 'ccb', 'wtf', 'nigger',
   'nigga', 'faggot', 'retard', 'kys', 'siao', 'lancau', 'pukimak',
   'pundek', 'cheebye', 'chee bye', 'kanina', 'kaninabuch', 'punde',
   'babi', 'bodoh', 'anjing', 'bangsat', 'sial', 'cilaka', 'gila babi'
 ];
+// NOTE: removed 'cb' - it was false-triggering on codes like rhUCBbL4S
 
 // ============ DATA ============
 let data = {};
@@ -99,7 +100,6 @@ async function startBot() {
         }
 
         // --- GROUP WHITELIST ---
-        // If ALLOWED_GROUPS is empty, allow all. If you filled it, only those groups work.
         if (ALLOWED_GROUPS.length > 0 && !ALLOWED_GROUPS.includes(jid)) return;
 
         const isGroup = jid.endsWith('@g.us');
@@ -143,7 +143,9 @@ async function startBot() {
 !reset - reset all counts (admin only)
 !mute @user 1m / 1h / 1d - mute someone (admin)
 !unmute @user - unmute (admin)
-!mutelist - list muted (admin)`
+!mutelist - list muted (admin)
+!mute group - lock whole group (admin)
+!unmute group - unlock whole group (admin)`
           });
           continue;
         }
@@ -180,6 +182,27 @@ async function startBot() {
         if (cmd === '!mute' || cmd === '!unmute' || cmd === '!mutelist') {
           if (!isAdmin) { await sock.sendMessage(jid, { text: 'Only admins can do that.' }); continue; }
 
+          // --- GROUP MUTE / UNMUTE ---
+          if (lower === '!mute group') {
+            if (!isGroup) { await sock.sendMessage(jid, { text: 'This only works in groups.' }); continue; }
+            if (!isBotAdmin) { await sock.sendMessage(jid, { text: 'Bot needs to be admin to lock the group.' }); continue; }
+            try {
+              await sock.groupSettingUpdate(jid, 'announcement');
+              await sock.sendMessage(jid, { text: '🔒 Group muted. Only admins can send messages now.' });
+            } catch { await sock.sendMessage(jid, { text: 'Failed to mute group. Is bot admin?' }); }
+            continue;
+          }
+
+          if (lower === '!unmute group') {
+            if (!isGroup) { await sock.sendMessage(jid, { text: 'This only works in groups.' }); continue; }
+            if (!isBotAdmin) { await sock.sendMessage(jid, { text: 'Bot needs to be admin to unlock the group.' }); continue; }
+            try {
+              await sock.groupSettingUpdate(jid, 'not_announcement');
+              await sock.sendMessage(jid, { text: '🔓 Group unmuted. Everyone can send messages now.' });
+            } catch { await sock.sendMessage(jid, { text: 'Failed to unmute group. Is bot admin?' }); }
+            continue;
+          }
+
           if (cmd === '!mutelist') {
             const list = muted[jid] || {};
             const entries = Object.entries(list).filter(([_, until]) => Date.now() < until);
@@ -199,7 +222,7 @@ async function startBot() {
             const durStr = parts[parts.length - 1];
             const ms = parseDur(durStr);
             if (mentioned.length === 0 || !ms) {
-              await sock.sendMessage(jid, { text: 'Usage: !mute @user 1m / 1h / 1d\nExample: !mute @John 10m' });
+              await sock.sendMessage(jid, { text: 'Usage: !mute @user 1m / 1h / 1d\nExample: !mute @John 10m\nOr: !mute group' });
               continue;
             }
             const target = mentioned[0];
@@ -213,7 +236,7 @@ async function startBot() {
           if (cmd === '!unmute') {
             const mentioned = msg.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
             if (mentioned.length === 0) {
-              await sock.sendMessage(jid, { text: 'Usage: !unmute @user' });
+              await sock.sendMessage(jid, { text: 'Usage: !unmute @user\nOr: !unmute group' });
               continue;
             }
             const target = mentioned[0];
