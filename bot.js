@@ -100,7 +100,6 @@ async function startBot() {
     for (const msg of messages) {
       try {
         if (!msg.message) continue;
-        if (msg.key.fromMe) continue; // FIX: ignore bot's own messages (fixes !words deleting itself)
 
         const jid = msg.key.remoteJid;
         const sender = msg.key.participant || msg.key.remoteJid;
